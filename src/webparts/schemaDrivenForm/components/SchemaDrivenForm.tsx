@@ -1,8 +1,13 @@
+
 import * as React from 'react';
+import * as ReactDom from 'react-dom';
+
 import {
   ISchemaDrivenFormProps,
-  IPeoplePickerConfig
+  IPeoplePickerConfig,
+  IJsonSchema
 } from '../models/ISchemaDrivenFormProps';
+
 import {
   IFormDefinition,
   IFormField,
@@ -14,11 +19,14 @@ import {
   IFormStyles,
   IStyleMap
 } from '../models/IFormDefinition';
+
 import { SharePointSchemaReader } from '../services/SharePointSchemaReader';
+
 import {
   SubmissionService,
   ISubmissionResult
 } from '../services/SubmissionService';
+
 import {
   parseDefinition,
   getInitialValues,
@@ -26,19 +34,15 @@ import {
   collectValues,
   validateForm
 } from '../components/Utilis/Formfull';
+
+import { applyOverrides } from '../components/Utilis/applyOverrides';
+
 import SharePointPeoplePicker, {
   IPickedPerson
 } from '../services/SharePointPeoplePicker';
+
 import styles from './SchemaDrivenForm.module.scss';
 
-/**
- * Styling now comes from SchemaDrivenForm.module.scss (class names).
- * The JSON schema ("style", "styles", "labelStyle", ...) is still honoured,
- * but only as an OPTIONAL inline override on top of the SCSS classes.
- * If the schema has no style information, the SCSS template is used as-is.
- */
-
-// Field types that should span both columns of the .formGrid
 const FULL_WIDTH_TYPES = [
   'textarea',
   'radio',
@@ -52,106 +56,164 @@ const FULL_WIDTH_TYPES = [
   'peoplePicker'
 ];
 
-/** Joins class names, ignoring empty values. */
 const cx = (...names: Array<string | false | undefined>): string =>
   names.filter((n) => !!n).join(' ');
 
 const SchemaDrivenForm: React.FC<ISchemaDrivenFormProps> = (props) => {
-  const [definition, setDefinition] = React.useState<IFormDefinition | undefined>(undefined);
+  const [raw, setRaw] = React.useState<IJsonSchema | undefined>(undefined);
   const [values, setValues] = React.useState<IFieldValues>({});
   const [loading, setLoading] = React.useState<boolean>(false);
   const [saving, setSaving] = React.useState<boolean>(false);
-  const [loadError, setLoadError] = React.useState<string>('');
+
+  // Prevent duplicate submissions.
+  const savingRef = React.useRef<boolean>(false);
+
+  const [fetchError, setFetchError] = React.useState<string>('');
   const [errors, setErrors] = React.useState<string[]>([]);
   const [saveError, setSaveError] = React.useState<string>('');
   const [result, setResult] = React.useState<ISubmissionResult | undefined>(undefined);
   const [resultStatus, setResultStatus] = React.useState<string>('');
   const [resetKey, setResetKey] = React.useState<number>(0);
 
-  // --------------------------------------------------
-  // OPTIONAL SCHEMA STYLE OVERRIDES
-  // --------------------------------------------------
+  const overridesKey = JSON.stringify(props.fieldOverrides || []);
 
-  const sheet: IFormStyles = (definition && definition.styles) || {};
+  // Load the schema whenever its URL or context changes.
+ 
+React.useEffect(() => {
+  let cancelled = false;
 
-  /**
-   * Inline overrides from the schema for a named part + any extra style maps.
-   * Returns undefined when there is nothing to override, so the SCSS class wins.
-   */
-  const sx = (
-    part: keyof IFormStyles,
-    ...extra: Array<IStyleMap | undefined>
-  ): React.CSSProperties | undefined => {
-    const merged = Object.assign({}, sheet[part], ...extra) as React.CSSProperties;
-    return Object.keys(merged).length > 0 ? merged : undefined;
-  };
+  setFetchError('');
+  setErrors([]);
+  setSaveError('');
+  setResult(undefined);
 
-  // --------------------------------------------------
-  // LOAD JSON SCHEMA
-  // --------------------------------------------------
-
-  React.useEffect(() => {
-    let cancelled = false;
-
-    setDefinition(undefined);
+  if (!props.schemaFileServerRelativeUrl) {
+    setRaw(undefined);
     setValues({});
-    setLoadError('');
-    setErrors([]);
-    setSaveError('');
-    setResult(undefined);
-
-    if (!props.schemaFileServerRelativeUrl) {
-      setLoading(false);
-      return undefined;
-    }
-
-    setLoading(true);
-
-    const schemaReader = new SharePointSchemaReader(props.context);
-
-    schemaReader
-      .read(props.schemaFileServerRelativeUrl)
-      .then((raw) => {
-        if (cancelled) {
-          return;
-        }
-
-        const def = parseDefinition(raw);
-
-        if (!def.fields || def.fields.length === 0) {
-          const keys = Object.keys(raw as unknown as object).join(', ') || '(none)';
-
-          setLoadError(
-            `No fields were found in this file. Top-level keys: ${keys}`
-          );
-        } else {
-          setDefinition(def);
-          setValues(getInitialValues(def));
-        }
-      })
-      .catch((e: unknown) => {
-        if (cancelled) {
-          return;
-        }
-
-        setLoadError(
-          e instanceof Error ? e.message : String(e)
-        );
-      })
-      .then(() => {
-        if (!cancelled) {
-          setLoading(false);
-        }
-      }, () => undefined);
+    setLoading(false);
 
     return () => {
       cancelled = true;
     };
-  }, [props.context, props.schemaFileServerRelativeUrl]);
+  }
 
-  // --------------------------------------------------
-  // UPDATE FIELD VALUE
-  // --------------------------------------------------
+  setLoading(true);
+
+  const reader = new SharePointSchemaReader(props.context);
+
+  const loadSchema = async (): Promise<void> => {
+    try {
+      const json = await reader.read(
+        props.schemaFileServerRelativeUrl
+      );
+
+      if (!cancelled) {
+        ReactDom.unstable_batchedUpdates(() => {
+          setValues({});
+          setRaw(json);
+        });
+      }
+    } catch (e: unknown) {
+      if (!cancelled) {
+        setRaw(undefined);
+        setFetchError(
+          e instanceof Error ? e.message : String(e)
+        );
+      }
+    } finally {
+      if (!cancelled) {
+        setLoading(false);
+      }
+    }
+  };
+
+loadSchema().catch((error: unknown) => {
+  if (!cancelled) {
+    setFetchError(
+      error instanceof Error ? error.message : String(error)
+    );
+    setLoading(false);
+  }
+});
+
+  return () => {
+    cancelled = true;
+  };
+}, [props.context, props.schemaFileServerRelativeUrl]);
+
+
+  // Parse schema and apply field overrides.
+  const parsed = React.useMemo((): {
+    def?: IFormDefinition;
+    error: string;
+  } => {
+    if (!raw) {
+      return { error: '' };
+    }
+
+    try {
+      const def = applyOverrides(
+        parseDefinition(raw),
+        JSON.parse(overridesKey)
+      );
+
+      if (!def.fields || def.fields.length === 0) {
+        const keys =
+          Object.keys(raw as unknown as object).join(', ') || '(none)';
+
+        return {
+          error: `No fields were found in this file. Top-level keys: ${keys}`
+        };
+      }
+
+      return { def, error: '' };
+    } catch (e: unknown) {
+      return {
+        error: e instanceof Error ? e.message : String(e)
+      };
+    }
+  }, [raw, overridesKey]);
+
+  const definition: IFormDefinition | undefined = parsed.def;
+  const loadError: string = fetchError || parsed.error;
+
+  // Apply initial/default values after the definition loads.
+  React.useEffect(() => {
+    if (!definition) {
+      return;
+    }
+
+    setValues((previous) => {
+      const defaults = getInitialValues(definition);
+      const next = Object.assign({}, previous);
+      let changed = false;
+
+      Object.keys(defaults).forEach((key) => {
+        if (next[key] === undefined) {
+          next[key] = defaults[key];
+          changed = true;
+        }
+      });
+
+      return changed ? next : previous;
+    });
+  }, [definition]);
+
+  const sheet: IFormStyles =
+    (definition && definition.styles) || {};
+
+  const sx = (
+    part: keyof IFormStyles,
+    ...extra: Array<IStyleMap | undefined>
+  ): React.CSSProperties | undefined => {
+    const merged = Object.assign(
+      {},
+      sheet[part],
+      ...extra
+    ) as React.CSSProperties;
+
+    return Object.keys(merged).length > 0 ? merged : undefined;
+  };
 
   const setValue = (id: string, value: unknown): void => {
     setValues((previous) => {
@@ -167,14 +229,11 @@ const SchemaDrivenForm: React.FC<ISchemaDrivenFormProps> = (props) => {
     });
   };
 
-  // --------------------------------------------------
-  // SUBMIT TO SHAREPOINT LIST
-  // --------------------------------------------------
-
+  // Save draft or submit form.
   const submit = async (
     action: 'draft' | 'submitted'
   ): Promise<void> => {
-    if (!definition || saving) {
+    if (!definition || savingRef.current) {
       return;
     }
 
@@ -200,6 +259,7 @@ const SchemaDrivenForm: React.FC<ISchemaDrivenFormProps> = (props) => {
       setErrors([]);
     }
 
+    savingRef.current = true;
     setSaving(true);
 
     try {
@@ -232,14 +292,13 @@ const SchemaDrivenForm: React.FC<ISchemaDrivenFormProps> = (props) => {
         e instanceof Error ? e.message : String(e)
       );
     } finally {
-      setSaving(false);
-    }
+  // eslint-disable-next-line require-atomic-updates
+  savingRef.current = false;
+  setSaving(false);
+}
   };
 
-  // --------------------------------------------------
-  // FIELD CONTROLS
-  // --------------------------------------------------
-
+  // Render individual field controls.
   const renderControl = (
     f: IFormField
   ): React.ReactNode => {
@@ -278,7 +337,10 @@ const SchemaDrivenForm: React.FC<ISchemaDrivenFormProps> = (props) => {
         const range = (value || {}) as IDateRange;
 
         return (
-          <div className={styles.dateRange} style={sx('dateRange')}>
+          <div
+            className={styles.dateRange}
+            style={sx('dateRange')}
+          >
             <input
               type="date"
               className={styles.control}
@@ -336,8 +398,12 @@ const SchemaDrivenForm: React.FC<ISchemaDrivenFormProps> = (props) => {
             }
             value={typeof value === 'number' ? String(value) : ''}
             onChange={(e) => {
-              const raw = e.currentTarget.value;
-              setValue(id, raw === '' ? undefined : Number(raw));
+              const rawValue = e.currentTarget.value;
+
+              setValue(
+                id,
+                rawValue === '' ? undefined : Number(rawValue)
+              );
             }}
           />
         );
@@ -381,8 +447,12 @@ const SchemaDrivenForm: React.FC<ISchemaDrivenFormProps> = (props) => {
             }
           >
             <option value="">Select {f.label}</option>
+
             {options.map((option) => (
-              <option key={option.value} value={option.value}>
+              <option
+                key={option.value}
+                value={option.value}
+              >
                 {option.label}
               </option>
             ))}
@@ -412,7 +482,10 @@ const SchemaDrivenForm: React.FC<ISchemaDrivenFormProps> = (props) => {
             }}
           >
             {options.map((option) => (
-              <option key={option.value} value={option.value}>
+              <option
+                key={option.value}
+                value={option.value}
+              >
                 {option.label}
               </option>
             ))}
@@ -420,7 +493,9 @@ const SchemaDrivenForm: React.FC<ISchemaDrivenFormProps> = (props) => {
         );
 
       case 'checklist': {
-        const current = Array.isArray(value) ? value as string[] : [];
+        const current = Array.isArray(value)
+          ? value as string[]
+          : [];
 
         return (
           <div>
@@ -436,7 +511,9 @@ const SchemaDrivenForm: React.FC<ISchemaDrivenFormProps> = (props) => {
                   onChange={(e) => {
                     const next = e.currentTarget.checked
                       ? current.concat([option.value])
-                      : current.filter((item) => item !== option.value);
+                      : current.filter(
+                          (item) => item !== option.value
+                        );
 
                     setValue(id, next);
                   }}
@@ -458,10 +535,16 @@ const SchemaDrivenForm: React.FC<ISchemaDrivenFormProps> = (props) => {
               id={id}
               type="checkbox"
               checked={value === true}
-              onChange={(e) => setValue(id, e.currentTarget.checked)}
+              onChange={(e) =>
+                setValue(id, e.currentTarget.checked)
+              }
             />
+
             {f.label}
-            {f.required && <span className={styles.required}>*</span>}
+
+            {f.required && (
+              <span className={styles.required}>*</span>
+            )}
           </label>
         );
 
@@ -475,7 +558,10 @@ const SchemaDrivenForm: React.FC<ISchemaDrivenFormProps> = (props) => {
         }
 
         return (
-          <div className={styles.rating} style={sx('rating')}>
+          <div
+            className={styles.rating}
+            style={sx('rating')}
+          >
             {numbers.map((number) => {
               const selected = value === number;
 
@@ -483,15 +569,26 @@ const SchemaDrivenForm: React.FC<ISchemaDrivenFormProps> = (props) => {
                 <button
                   key={number}
                   type="button"
-                  className={selected ? styles.ratingSelected : styles.ratingButton}
+                  className={
+                    selected
+                      ? styles.ratingSelected
+                      : styles.ratingButton
+                  }
                   style={
                     selected
-                      ? Object.assign({}, sx('ratingButton'), sx('ratingSelected'))
+                      ? Object.assign(
+                          {},
+                          sx('ratingButton'),
+                          sx('ratingSelected')
+                        )
                       : sx('ratingButton')
                   }
                   aria-pressed={selected}
                   onClick={() =>
-                    setValue(id, selected ? undefined : number)
+                    setValue(
+                      id,
+                      selected ? undefined : number
+                    )
                   }
                 >
                   {number}
@@ -504,16 +601,21 @@ const SchemaDrivenForm: React.FC<ISchemaDrivenFormProps> = (props) => {
 
       case 'file': {
         const rules = f.validation || {};
-        const files = Array.isArray(value) ? value as IFileInfo[] : [];
+        const files = Array.isArray(value)
+          ? value as IFileInfo[]
+          : [];
 
         return (
           <div>
-            {/* Styled by ".field input[type='file']" in the SCSS */}
             <input
               key={`${id}_${resetKey}`}
               id={id}
               type="file"
-              style={f.controlStyle as React.CSSProperties | undefined}
+              style={
+                f.controlStyle as
+                  | React.CSSProperties
+                  | undefined
+              }
               multiple={(rules.maxFiles || 1) > 1}
               accept={
                 rules.allowedExtensions
@@ -526,8 +628,6 @@ const SchemaDrivenForm: React.FC<ISchemaDrivenFormProps> = (props) => {
 
                 if (list) {
                   for (let i = 0; i < list.length; i++) {
-                    // Keep the real File object so it can be uploaded
-                    // as a SharePoint list item attachment.
                     infos.push({
                       name: list[i].name,
                       size: list[i].size,
@@ -537,15 +637,22 @@ const SchemaDrivenForm: React.FC<ISchemaDrivenFormProps> = (props) => {
                   }
                 }
 
-                setValue(id, infos.length > 0 ? infos : undefined);
+                setValue(
+                  id,
+                  infos.length > 0 ? infos : undefined
+                );
               }}
             />
 
             {files.length > 0 && (
-              <ul className={styles.help} style={sx('help', f.helpStyle)}>
+              <ul
+                className={styles.help}
+                style={sx('help', f.helpStyle)}
+              >
                 {files.map((file, index) => (
                   <li key={index}>
-                    {file.name} ({Math.round(file.size / 1024)} KB)
+                    {file.name} (
+                    {Math.round(file.size / 1024)} KB)
                   </li>
                 ))}
               </ul>
@@ -561,7 +668,9 @@ const SchemaDrivenForm: React.FC<ISchemaDrivenFormProps> = (props) => {
             type="text"
             className={styles.control}
             style={controlStyle}
-            placeholder={f.placeholder || 'Separate values with commas'}
+            placeholder={
+              f.placeholder || 'Separate values with commas'
+            }
             value={
               typeof value === 'string'
                 ? value
@@ -569,14 +678,19 @@ const SchemaDrivenForm: React.FC<ISchemaDrivenFormProps> = (props) => {
                   ? (value as string[]).join(', ')
                   : ''
             }
-            onChange={(e) => setValue(id, e.currentTarget.value)}
+            onChange={(e) =>
+              setValue(id, e.currentTarget.value)
+            }
           />
         );
 
       case 'peoplepicker':
       case 'peoplePicker': {
         const config = (f.peoplePicker || {}) as unknown as IPeoplePickerConfig;
-        const picked = Array.isArray(value) ? value as IPickedPerson[] : [];
+
+        const picked = Array.isArray(value)
+          ? value as IPickedPerson[]
+          : [];
 
         const limit =
           config.personSelectionLimit !== undefined
@@ -586,7 +700,8 @@ const SchemaDrivenForm: React.FC<ISchemaDrivenFormProps> = (props) => {
               : 1;
 
         const principalTypes =
-          config.principalTypes && config.principalTypes.length > 0
+          config.principalTypes &&
+          config.principalTypes.length > 0
             ? config.principalTypes.map((type) => Number(type))
             : [1];
 
@@ -598,14 +713,21 @@ const SchemaDrivenForm: React.FC<ISchemaDrivenFormProps> = (props) => {
               value={picked}
               limit={limit}
               principalTypes={principalTypes}
-              showProfilePicture={config.showProfilePicture === true}
+              showProfilePicture={
+                config.showProfilePicture === true
+              }
               profilePictureSize={config.profilePictureSize}
-              placeholder={config.placeholder || f.placeholder}
+              placeholder={
+                config.placeholder || f.placeholder
+              }
               ensureUser={config.ensureUser !== false}
               resolveDelay={config.resolveDelay}
               ariaLabel={f.label}
               onChange={(people) =>
-                setValue(id, people.length > 0 ? people : undefined)
+                setValue(
+                  id,
+                  people.length > 0 ? people : undefined
+                )
               }
             />
           </div>
@@ -621,16 +743,15 @@ const SchemaDrivenForm: React.FC<ISchemaDrivenFormProps> = (props) => {
             style={controlStyle}
             placeholder={f.placeholder}
             value={typeof value === 'string' ? value : ''}
-            onChange={(e) => setValue(id, e.currentTarget.value)}
+            onChange={(e) =>
+              setValue(id, e.currentTarget.value)
+            }
           />
         );
     }
   };
 
-  // --------------------------------------------------
-  // RENDER LOADING AND ERROR STATES
-  // --------------------------------------------------
-
+  // Empty schema selection.
   if (!props.schemaFileServerRelativeUrl) {
     return (
       <div className={styles.container}>
@@ -642,14 +763,18 @@ const SchemaDrivenForm: React.FC<ISchemaDrivenFormProps> = (props) => {
     );
   }
 
-  if (loading) {
+  // Loading state.
+  if (loading && !definition) {
     return (
       <div className={styles.container}>
-        <div className={styles.loading}>Loading form...</div>
+        <div className={styles.loading}>
+          Loading form...
+        </div>
       </div>
     );
   }
 
+  // Error state.
   if (loadError || !definition) {
     return (
       <div className={styles.container}>
@@ -666,11 +791,11 @@ const SchemaDrivenForm: React.FC<ISchemaDrivenFormProps> = (props) => {
     );
   }
 
-  // --------------------------------------------------
-  // RECURSIVE NESTED SCHEMA RENDERING
-  // --------------------------------------------------
-
-  const renderNode = (node: IFormNode, topLevel: boolean): React.ReactNode => {
+  // Render form nodes.
+  const renderNode = (
+    node: IFormNode,
+    topLevel: boolean
+  ): React.ReactNode => {
     if (!isNodeVisible(definition, node.id, values)) {
       return null;
     }
@@ -679,7 +804,10 @@ const SchemaDrivenForm: React.FC<ISchemaDrivenFormProps> = (props) => {
       return (
         <fieldset
           key={node.id}
-          className={cx(styles.objectGroup, topLevel && styles.fieldFullWidth)}
+          className={cx(
+            styles.objectGroup,
+            topLevel && styles.fieldFullWidth
+          )}
           style={sx('group', node.style)}
         >
           <legend
@@ -690,23 +818,33 @@ const SchemaDrivenForm: React.FC<ISchemaDrivenFormProps> = (props) => {
           </legend>
 
           {node.description && (
-            <p className={styles.help} style={sx('help')}>
+            <p
+              className={styles.help}
+              style={sx('help')}
+            >
               {node.description}
             </p>
           )}
 
-          {node.children.map((child) => renderNode(child, false))}
+          {node.children.map((child) =>
+            renderNode(child, false)
+          )}
         </fieldset>
       );
     }
 
     const field = node.field;
-    const fullWidth = FULL_WIDTH_TYPES.indexOf(field.type) >= 0;
+
+    const fullWidth =
+      FULL_WIDTH_TYPES.indexOf(field.type) >= 0;
 
     return (
       <div
         key={node.id}
-        className={cx(styles.field, topLevel && fullWidth && styles.fieldFullWidth)}
+        className={cx(
+          styles.field,
+          topLevel && fullWidth && styles.fieldFullWidth
+        )}
         style={sx('field', field.style)}
       >
         {field.type !== 'checkbox' && (
@@ -716,12 +854,18 @@ const SchemaDrivenForm: React.FC<ISchemaDrivenFormProps> = (props) => {
             htmlFor={field.fieldId}
           >
             {field.label}
-            {field.required && <span className={styles.required}>*</span>}
+
+            {field.required && (
+              <span className={styles.required}>*</span>
+            )}
           </label>
         )}
 
         {field.helpText && (
-          <p className={styles.help} style={sx('help', field.helpStyle)}>
+          <p
+            className={styles.help}
+            style={sx('help', field.helpStyle)}
+          >
             {field.helpText}
           </p>
         )}
@@ -730,10 +874,6 @@ const SchemaDrivenForm: React.FC<ISchemaDrivenFormProps> = (props) => {
       </div>
     );
   };
-
-  // --------------------------------------------------
-  // FORM ACTIONS
-  // --------------------------------------------------
 
   const actions: IFormAction[] =
     definition.actions.length > 0
@@ -746,13 +886,15 @@ const SchemaDrivenForm: React.FC<ISchemaDrivenFormProps> = (props) => {
           }
         ];
 
-  // --------------------------------------------------
-  // MAIN FORM UI
-  // --------------------------------------------------
-
   return (
-    <div className={styles.container} style={sx('container', definition.style)}>
-      <h2 className={styles.title} style={sx('title')}>
+    <div
+      className={styles.container}
+      style={sx('container', definition.style)}
+    >
+      <h2
+        className={styles.title}
+        style={sx('title')}
+      >
         {definition.formName}
       </h2>
 
@@ -762,17 +904,25 @@ const SchemaDrivenForm: React.FC<ISchemaDrivenFormProps> = (props) => {
           e.preventDefault();
 
           submit('submitted').catch((error: unknown) => {
-            console.error('Form submission error:', error);
+            console.error(
+              'Form submission error:',
+              error
+            );
           });
         }}
         noValidate
       >
         <div className={styles.formGrid}>
-          {definition.nodes.map((node) => renderNode(node, true))}
+          {definition.nodes.map((node) =>
+            renderNode(node, true)
+          )}
         </div>
 
         {errors.length > 0 && (
-          <div className={styles.error} style={sx('error')}>
+          <div
+            className={styles.error}
+            style={sx('error')}
+          >
             <strong>Please fix the following:</strong>
 
             <ul>
@@ -784,13 +934,19 @@ const SchemaDrivenForm: React.FC<ISchemaDrivenFormProps> = (props) => {
         )}
 
         {saveError && (
-          <div className={styles.error} style={sx('error')}>
+          <div
+            className={styles.error}
+            style={sx('error')}
+          >
             {saveError}
           </div>
         )}
 
         {result && (
-          <div className={styles.success} style={sx('success')}>
+          <div
+            className={styles.success}
+            style={sx('success')}
+          >
             <p>
               {resultStatus === 'draft'
                 ? 'Draft saved successfully.'
@@ -802,7 +958,8 @@ const SchemaDrivenForm: React.FC<ISchemaDrivenFormProps> = (props) => {
             </p>
 
             <p>
-              SharePoint List Item ID: <strong>{result.itemId}</strong>
+              SharePoint List Item ID:{' '}
+              <strong>{result.itemId}</strong>
             </p>
 
             {result.attachmentsUploaded > 0 && (
@@ -811,20 +968,7 @@ const SchemaDrivenForm: React.FC<ISchemaDrivenFormProps> = (props) => {
                 <strong>{result.attachmentsUploaded}</strong>
               </p>
             )}
-{result.emailSent ? (
-  <p style={{ color: 'green' }}>
-    Email request accepted by Microsoft Graph.
-    Recipient: karthiraj@infinitiresearch.com
-  </p>
-) : result.emailError ? (
-  <p style={{ color: 'red' }}>
-    Email sending failed: {result.emailError}
-  </p>
-) : resultStatus === 'submitted' ? (
-  <p style={{ color: 'red' }}>
-    Email was not sent. Please check the browser console.
-  </p>
-) : null}
+
             {result.failedAttachments.length > 0 && (
               <p>
                 The item was saved, but these files could not be attached:{' '}
@@ -846,7 +990,10 @@ const SchemaDrivenForm: React.FC<ISchemaDrivenFormProps> = (props) => {
           </div>
         )}
 
-        <div className={styles.actions} style={sx('actions')}>
+        <div
+          className={styles.actions}
+          style={sx('actions')}
+        >
           {actions.map((action) => {
             const isSecondary = action.type === 'save';
 
@@ -854,7 +1001,11 @@ const SchemaDrivenForm: React.FC<ISchemaDrivenFormProps> = (props) => {
               <button
                 key={action.actionId}
                 type="button"
-                className={isSecondary ? styles.secondaryButton : styles.primaryButton}
+                className={
+                  isSecondary
+                    ? styles.secondaryButton
+                    : styles.primaryButton
+                }
                 style={
                   isSecondary
                     ? sx('secondaryButton', action.style)
@@ -865,7 +1016,10 @@ const SchemaDrivenForm: React.FC<ISchemaDrivenFormProps> = (props) => {
                   submit(
                     isSecondary ? 'draft' : 'submitted'
                   ).catch((error: unknown) => {
-                    console.error('Form submission error:', error);
+                    console.error(
+                      'Form submission error:',
+                      error
+                    );
                   });
                 }}
               >
@@ -880,6 +1034,3 @@ const SchemaDrivenForm: React.FC<ISchemaDrivenFormProps> = (props) => {
 };
 
 export default SchemaDrivenForm;
-//karthigjhgjv
-
-//jusajdvjasbda

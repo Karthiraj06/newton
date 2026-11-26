@@ -1,39 +1,32 @@
+
 import * as React from 'react';
 import * as ReactDom from 'react-dom';
 
-import { Version, DisplayMode } from '@microsoft/sp-core-library';
+import { Version } from '@microsoft/sp-core-library';
 import { BaseClientSideWebPart } from '@microsoft/sp-webpart-base';
 
 import {
   IPropertyPaneConfiguration,
-  PropertyPaneDropdown,
-  PropertyPaneToggle
+  PropertyPaneDropdown
 } from '@microsoft/sp-property-pane';
+
+import { PropertyFieldCollectionData, CustomCollectionFieldType } from '@pnp/spfx-property-controls/lib/PropertyFieldCollectionData';
+
 
 import { SPHttpClient } from '@microsoft/sp-http';
 
-import SchemaDrivenForm from './components/SchemaDrivenForm';
-import { ISchemaDrivenFormProps } from './models/ISchemaDrivenFormProps';
-
-// --------------------------------------------------
-// Web Part Properties
-// --------------------------------------------------
+import SchemaDrivenFormShell from './components/SchemaDrivenFormShell';
+import {
+  ISchemaDrivenFormProps,
+  IFieldOverride
+} from './models/ISchemaDrivenFormProps';
 
 export interface ISchemaDrivenFormWebPartProps {
   libraryTitle: string;
   schemaFileServerRelativeUrl: string;
-
-  // Stores the selected SharePoint List GUID.
-  // Kept with the old name for compatibility.
   submissionLibraryId: string;
-
-  // When true, the web part covers the whole browser window in view mode.
-  fullScreen: boolean;
+  fieldOverrides: IFieldOverride[];
 }
-
-// --------------------------------------------------
-// Interfaces
-// --------------------------------------------------
 
 interface IListItem {
   Id: string;
@@ -60,9 +53,7 @@ interface IOption {
   text: string;
 }
 
-// --------------------------------------------------
-// Dynamic Form Web Part
-// --------------------------------------------------
+const NO_OVERRIDES: IFieldOverride[] = [];
 
 export default class DynamicFormWebPart extends BaseClientSideWebPart<ISchemaDrivenFormWebPartProps> {
 
@@ -70,94 +61,41 @@ export default class DynamicFormWebPart extends BaseClientSideWebPart<ISchemaDri
   private submissionLists: IOption[] = [];
   private schemaFiles: IOption[] = [];
 
-  private loadingLibraries = false;
-  private loadingFiles = false;
+  private loadingLibraries: boolean = false;
+  private loadingFiles: boolean = false;
 
-  // Tracks whether this web part has applied its own full-screen styles.
-  // Prevents layout-affecting style writes on every render.
-  private fullScreenApplied = false;
+  private disposed: boolean = false;
 
-  // --------------------------------------------------
-  // Initialize
-  // Nothing is loaded here, so visitors with view-only
-  // access do not trigger library/list REST calls.
-  // Dropdown data loads when the property pane opens.
-  // --------------------------------------------------
+  private libraryRequestId: number = 0;
+  private fileRequestId: number = 0;
 
   public async onInit(): Promise<void> {
     await super.onInit();
-  }
 
-  // --------------------------------------------------
-  // Load property pane data only for editors
-  // --------------------------------------------------
+    await this.loadLibraries();
 
-  protected onPropertyPaneConfigurationStart(): void {
-    this.loadLibraries()
-      .then(async () => {
-        if (this.properties.libraryTitle) {
-          await this.loadSchemaFiles(this.properties.libraryTitle);
-        }
-      })
-      .catch((error: unknown) => {
-        console.error('Could not load property pane data:', error);
-      });
-  }
-
-  // --------------------------------------------------
-  // Full Screen
-  // Applies only in view mode so the property pane
-  // stays reachable while editing.
-  // Deferred one frame to avoid ResizeObserver noise.
-  // --------------------------------------------------
-
-  private applyFullScreen(): void {
-    const el = this.domElement;
-
-    if (!el) {
+    if (this.disposed) {
       return;
     }
 
-    // Never apply full-screen positioning while the page is being edited.
-    const shouldApply =
-      this.properties.fullScreen === true &&
-      this.displayMode === DisplayMode.Read;
-
-    // Avoid repeatedly changing width, height and position during render.
-    if (shouldApply === this.fullScreenApplied) {
-      return;
-    }
-
-    this.fullScreenApplied = shouldApply;
-
-    if (shouldApply) {
-      el.classList.add('sdfFullScreen');
-      el.style.position = 'fixed';
-      el.style.top = '0';
-      el.style.left = '0';
-      el.style.width = '100vw';
-      el.style.height = '100vh';
-      el.style.zIndex = '1000';
-      el.style.overflow = 'auto';
-      el.style.backgroundColor = '#ffffff';
-    } else {
-      el.classList.remove('sdfFullScreen');
-
-      // Remove only styles owned by this method; do not clear cssText.
-      el.style.removeProperty('position');
-      el.style.removeProperty('top');
-      el.style.removeProperty('left');
-      el.style.removeProperty('width');
-      el.style.removeProperty('height');
-      el.style.removeProperty('z-index');
-      el.style.removeProperty('overflow');
-      el.style.removeProperty('background-color');
+    if (this.properties.libraryTitle) {
+      await this.loadSchemaFiles(this.properties.libraryTitle);
     }
   }
 
-  // --------------------------------------------------
-  // Read URL Query Parameters
-  // --------------------------------------------------
+  protected get disableReactivePropertyChanges(): boolean {
+    return false;
+  }
+
+  private refreshPropertyPane(): void {
+    if (this.disposed) {
+      return;
+    }
+
+    if (this.context.propertyPane.isPropertyPaneOpen()) {
+      this.context.propertyPane.refresh();
+    }
+  }
 
   private getQueryValue(name: string): string {
     try {
@@ -178,11 +116,6 @@ export default class DynamicFormWebPart extends BaseClientSideWebPart<ISchemaDri
       return '';
     }
   }
-
-  // --------------------------------------------------
-  // Get Schema URL
-  // Supports absolute and server-relative URLs
-  // --------------------------------------------------
 
   private getSchemaFromUrl(): string {
     const value = this.getQueryValue('schema');
@@ -211,13 +144,6 @@ export default class DynamicFormWebPart extends BaseClientSideWebPart<ISchemaDri
     }
   }
 
-  // --------------------------------------------------
-  // Get Submission List ID From URL
-  // Supports:
-  // ?submissionListId=GUID
-  // ?submissionLibraryId=GUID (legacy)
-  // --------------------------------------------------
-
   private getSubmissionListFromUrl(): string {
     const value =
       this.getQueryValue('submissionListId') ||
@@ -226,15 +152,15 @@ export default class DynamicFormWebPart extends BaseClientSideWebPart<ISchemaDri
     return /^[0-9a-fA-F-]{36}$/.test(value) ? value : '';
   }
 
-  // --------------------------------------------------
-  // Get All SharePoint API Results
-  // --------------------------------------------------
-
   private async getAll<T>(url: string): Promise<T[]> {
     const all: T[] = [];
     let next: string | undefined = url;
 
     while (next) {
+      if (this.disposed) {
+        return all;
+      }
+
       const response = await this.context.spHttpClient.get(
         next,
         SPHttpClient.configurations.v1
@@ -256,24 +182,20 @@ export default class DynamicFormWebPart extends BaseClientSideWebPart<ISchemaDri
     return all;
   }
 
-  // --------------------------------------------------
-  // Load Schema Document Libraries and Submission Lists
-  // --------------------------------------------------
-
   private async loadLibraries(): Promise<void> {
+    const requestId = ++this.libraryRequestId;
+
     this.loadingLibraries = true;
 
     try {
       const webUrl = this.context.pageContext.web.absoluteUrl;
 
-      // Schema source: Document Libraries (BaseTemplate 101).
       const libraryUrl =
         `${webUrl}/_api/web/lists` +
         `?$select=Id,Title,BaseTemplate,Hidden` +
         `&$filter=BaseTemplate eq 101 and Hidden eq false` +
         `&$orderby=Title`;
 
-      // Submission destination: Custom SharePoint Lists (BaseTemplate 100).
       const listUrl =
         `${webUrl}/_api/web/lists` +
         `?$select=Id,Title,BaseTemplate,Hidden` +
@@ -285,6 +207,13 @@ export default class DynamicFormWebPart extends BaseClientSideWebPart<ISchemaDri
         this.getAll<IListItem>(listUrl)
       ]);
 
+      if (
+        this.disposed ||
+        requestId !== this.libraryRequestId
+      ) {
+        return;
+      }
+
       this.schemaLibraries = libraries.map((item) => ({
         key: item.Title,
         text: item.Title
@@ -295,40 +224,29 @@ export default class DynamicFormWebPart extends BaseClientSideWebPart<ISchemaDri
         text: item.Title
       }));
 
-      if (
-        this.properties.libraryTitle &&
-        !libraries.some(
-          (item) => item.Title === this.properties.libraryTitle
-        )
-      ) {
-        this.properties.libraryTitle = '';
-      }
-
-      if (
-        this.properties.submissionLibraryId &&
-        !lists.some(
-          (item) =>
-            item.Id.replace(/[{}]/g, '').toLowerCase() ===
-            this.properties.submissionLibraryId.replace(/[{}]/g, '').toLowerCase()
-        )
-      ) {
-        this.properties.submissionLibraryId = '';
-      }
     } catch (error) {
-      console.error('Could not load SharePoint libraries and lists:', error);
+      console.error(
+        'Could not load SharePoint libraries and lists:',
+        error
+      );
     } finally {
-      this.loadingLibraries = false;
-      this.context.propertyPane.refresh();
+      if (
+        !this.disposed &&
+        requestId === this.libraryRequestId
+      ) {
+        this.loadingLibraries = false;
+        this.refreshPropertyPane();
+      }
     }
   }
 
-  // --------------------------------------------------
-  // Load JSON Files From Selected Document Library
-  // --------------------------------------------------
-
   private async loadSchemaFiles(libraryTitle: string): Promise<void> {
+    const requestId = ++this.fileRequestId;
+
     this.loadingFiles = true;
     this.schemaFiles = [];
+
+    this.refreshPropertyPane();
 
     try {
       const title = libraryTitle.replace(/'/g, "''");
@@ -342,6 +260,13 @@ export default class DynamicFormWebPart extends BaseClientSideWebPart<ISchemaDri
         `&$top=5000`;
 
       const items = await this.getAll<IFileItem>(url);
+
+      if (
+        this.disposed ||
+        requestId !== this.fileRequestId
+      ) {
+        return;
+      }
 
       const files: IOption[] = [];
 
@@ -361,56 +286,63 @@ export default class DynamicFormWebPart extends BaseClientSideWebPart<ISchemaDri
         (a, b) => a.text.localeCompare(b.text)
       );
 
-      if (
-        !this.schemaFiles.some(
-          (file) =>
-            file.key === this.properties.schemaFileServerRelativeUrl
-        )
-      ) {
-        this.properties.schemaFileServerRelativeUrl = '';
-      }
     } catch (error) {
-      console.error('Could not load JSON schema files:', error);
+      console.error(
+        'Could not load JSON schema files:',
+        error
+      );
     } finally {
-      this.loadingFiles = false;
-      this.context.propertyPane.refresh();
+      if (
+        !this.disposed &&
+        requestId === this.fileRequestId
+      ) {
+        this.loadingFiles = false;
+        this.refreshPropertyPane();
+      }
     }
   }
-
-  // --------------------------------------------------
-  // Property Pane Change Handler
-  // --------------------------------------------------
 
   protected onPropertyPaneFieldChanged(
     path: string,
     oldValue: unknown,
     newValue: unknown
   ): void {
-    super.onPropertyPaneFieldChanged(path, oldValue, newValue);
+    super.onPropertyPaneFieldChanged(
+      path,
+      oldValue,
+      newValue
+    );
 
-    if (path === 'libraryTitle' && newValue !== oldValue) {
+    if (
+      path === 'libraryTitle' &&
+      newValue !== oldValue
+    ) {
+      // Cancel any previous file request.
+      this.fileRequestId++;
+
+      this.schemaFiles = [];
+      this.loadingFiles = false;
+
+      // Do not call this.render() here.
       this.properties.schemaFileServerRelativeUrl = '';
 
-      if (typeof newValue === 'string' && newValue) {
+      if (
+        typeof newValue === 'string' &&
+        newValue.trim()
+      ) {
         this.loadSchemaFiles(newValue).catch((error: unknown) => {
           console.error('Error loading schema files:', error);
         });
       } else {
-        this.schemaFiles = [];
-        this.context.propertyPane.refresh();
+        this.refreshPropertyPane();
       }
     }
   }
 
-  // --------------------------------------------------
-  // Render Web Part
-  // --------------------------------------------------
-
   public render(): void {
-    this.applyFullScreen();
-
-    // Priority 1: URL schema
-    // Priority 2: Property Pane schema
+    if (this.disposed) {
+      return;
+    }
 
     const urlSchema = this.getSchemaFromUrl();
 
@@ -419,10 +351,8 @@ export default class DynamicFormWebPart extends BaseClientSideWebPart<ISchemaDri
       this.properties.schemaFileServerRelativeUrl ||
       '';
 
-    // Priority 1: URL submission list ID
-    // Priority 2: Property Pane submission list ID
-
-    const urlSubmissionId = this.getSubmissionListFromUrl();
+    const urlSubmissionId =
+      this.getSubmissionListFromUrl();
 
     const submissionId =
       urlSubmissionId ||
@@ -430,52 +360,32 @@ export default class DynamicFormWebPart extends BaseClientSideWebPart<ISchemaDri
       '';
 
     const element: React.ReactElement<ISchemaDrivenFormProps> =
-      React.createElement(SchemaDrivenForm, {
+      React.createElement(SchemaDrivenFormShell, {
         context: this.context,
         libraryTitle: this.properties.libraryTitle || '',
         schemaFileServerRelativeUrl: schemaUrl,
-        submissionLibraryId: submissionId
+        submissionLibraryId: submissionId,
+        fieldOverrides:
+          this.properties.fieldOverrides || NO_OVERRIDES
       });
 
     ReactDom.render(element, this.domElement);
   }
 
-  // --------------------------------------------------
-  // Dispose
-  // --------------------------------------------------
-
   protected onDispose(): void {
-    const el = this.domElement;
+    this.disposed = true;
 
-    if (el) {
-      el.classList.remove('sdfFullScreen');
+    this.libraryRequestId++;
+    this.fileRequestId++;
 
-      // Clean up only the full-screen styles owned by this web part.
-      el.style.removeProperty('position');
-      el.style.removeProperty('top');
-      el.style.removeProperty('left');
-      el.style.removeProperty('width');
-      el.style.removeProperty('height');
-      el.style.removeProperty('z-index');
-      el.style.removeProperty('overflow');
-      el.style.removeProperty('background-color');
-    }
-
-    this.fullScreenApplied = false;
     ReactDom.unmountComponentAtNode(this.domElement);
-  }
 
-  // --------------------------------------------------
-  // Data Version
-  // --------------------------------------------------
+    super.onDispose();
+  }
 
   protected get dataVersion(): Version {
     return Version.parse('1.0');
   }
-
-  // --------------------------------------------------
-  // Property Pane Configuration
-  // --------------------------------------------------
 
   protected getPropertyPaneConfiguration(): IPropertyPaneConfiguration {
     return {
@@ -485,9 +395,11 @@ export default class DynamicFormWebPart extends BaseClientSideWebPart<ISchemaDri
             description:
               'Configure the JSON schema source and SharePoint submission list.'
           },
+
           groups: [
             {
               groupName: 'Schema source',
+
               groupFields: [
                 PropertyPaneDropdown('libraryTitle', {
                   label: 'Schema Document Library',
@@ -498,6 +410,7 @@ export default class DynamicFormWebPart extends BaseClientSideWebPart<ISchemaDri
                 PropertyPaneDropdown('schemaFileServerRelativeUrl', {
                   label: 'JSON Schema File',
                   options: this.schemaFiles,
+
                   disabled:
                     !this.properties.libraryTitle ||
                     this.loadingFiles ||
@@ -505,25 +418,84 @@ export default class DynamicFormWebPart extends BaseClientSideWebPart<ISchemaDri
                 })
               ]
             },
+
             {
               groupName: 'Submission destination',
+
               groupFields: [
                 PropertyPaneDropdown('submissionLibraryId', {
                   label: 'SharePoint Submission List',
                   options: this.submissionLists,
+
                   disabled:
                     this.loadingLibraries ||
                     this.submissionLists.length === 0
                 })
               ]
             },
+
             {
-              groupName: 'Display',
+              groupName: 'Field customization',
+
               groupFields: [
-                PropertyPaneToggle('fullScreen', {
-                  label: 'Run in full screen',
-                  onText: 'On',
-                  offText: 'Off'
+                PropertyFieldCollectionData('fieldOverrides', {
+                  key: 'fieldOverrides',
+                  label: 'Add / change / hide fields',
+                  panelHeader: 'Field customization',
+                  manageBtnLabel: 'Manage fields',
+
+                  value:
+                    this.properties.fieldOverrides || [],
+
+                  fields: [
+                    {
+                      id: 'name',
+                      title: 'Field name (key)',
+                      type: CustomCollectionFieldType.string,
+                      required: true
+                    },
+                    {
+                      id: 'label',
+                      title: 'Label',
+                      type: CustomCollectionFieldType.string
+                    },
+                    {
+                      id: 'type',
+                      title: 'Type (new fields only)',
+                      type: CustomCollectionFieldType.dropdown,
+                      options: [
+                        { key: 'text', text: 'Text' },
+                        { key: 'textarea', text: 'Multi-line text' },
+                        { key: 'number', text: 'Number' },
+                        { key: 'date', text: 'Date' },
+                        { key: 'choice', text: 'Choice' },
+                        { key: 'boolean', text: 'Yes/No' }
+                      ]
+                    },
+                    {
+                      id: 'choices',
+                      title: 'Choices (comma separated)',
+                      type: CustomCollectionFieldType.string
+                    },
+                    {
+                      id: 'requirement',
+                      title: 'Mandatory',
+                      type: CustomCollectionFieldType.dropdown,
+                      options: [
+                        { key: 'default', text: 'Schema default' },
+                        { key: 'required', text: 'Mandatory' },
+                        { key: 'optional', text: 'Optional' }
+                      ]
+                    },
+                    {
+                      id: 'hidden',
+                      title: 'Hide field',
+                      type: CustomCollectionFieldType.boolean
+                    }
+                  ],
+
+                  disabled:
+                    !this.properties.schemaFileServerRelativeUrl
                 })
               ]
             }

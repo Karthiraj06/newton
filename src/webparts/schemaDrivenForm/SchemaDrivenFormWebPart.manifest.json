@@ -1,6 +1,6 @@
 {
   "$schema": "https://developer.microsoft.com/json-schemas/spfx/client-side-web-part-manifest.schema.json",
-  "id": "e1220405-6a6d-45e6-ad9c-179996bef7c2",
+  "id": "7f7d0b0e-1ab8-4b36-ba29-878673998490",
   "alias": "SchemaDrivenFormWebPart",
   "componentType": "WebPart",
 
@@ -8,21 +8,19 @@
   "version": "*",
   "manifestVersion": 2,
 
-  // If true, the component can only be installed on sites where Custom Script is allowed.
-  // Components that allow authors to embed arbitrary script code should set this to true.
-  // https://support.office.com/en-us/article/Turn-scripting-capabilities-on-or-off-1f2c515f-5d7e-448a-9fd7-835da935584f
   "requiresCustomScript": false,
   "supportedHosts": ["SharePointWebPart", "TeamsPersonalApp", "TeamsTab", "SharePointFullPage"],
   "supportsThemeVariants": true,
+  "supportsFullBleed": true,
 
   "preconfiguredEntries": [{
     "groupId": "5c03119e-3074-46fd-976b-c60198311f70", // Advanced
     "group": { "default": "Advanced" },
-    "title": { "default": "schema002" },
-    "description": { "default": "schemaDrivenForm description" },
+    "title": { "default": "SchemaDriven01" },
+    "description": { "default": "SchemaDrivenForm description" },
     "officeFabricIconFontName": "Page",
     "properties": {
-      "description": "schemaDrivenForm"
+      "description": "SchemaDrivenForm"
     }
   }]
 }

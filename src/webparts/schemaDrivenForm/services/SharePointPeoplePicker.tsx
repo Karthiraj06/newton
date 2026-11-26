@@ -232,26 +232,22 @@ const SharePointPeoplePicker: React.FC<ISharePointPeoplePickerProps> = (props) =
     };
   }, []);
 
-React.useEffect(() => {
-  if (!open) {
-    return undefined;
-  }
+  React.useEffect(() => {
+    const handler = (e: MouseEvent): void => {
+      if (
+        containerRef.current &&
+        !containerRef.current.contains(e.target as Node)
+      ) {
+        setOpen(false);
+      }
+    };
 
-  const handler = (e: MouseEvent): void => {
-    const container = containerRef.current;
-    const target = e.target;
+    document.addEventListener('mousedown', handler);
 
-    if (container && target instanceof Node && !container.contains(target)) {
-      setOpen(false);
-    }
-  };
-
-  document.addEventListener('mousedown', handler);
-
-  return () => {
-    document.removeEventListener('mousedown', handler);
-  };
-}, [open]);
+    return () => {
+      document.removeEventListener('mousedown', handler);
+    };
+  }, []);
 
   // --------------------------------------------------
   // SharePoint calls

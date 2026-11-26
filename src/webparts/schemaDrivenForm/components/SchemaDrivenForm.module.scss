@@ -1,3 +1,4 @@
+
 // =====================================================
 // SCHEMA-DRIVEN FORM
 // PREMIUM ENTERPRISE APPLICATION THEME
@@ -53,23 +54,12 @@ $shadow: 0 10px 35px rgba(15, 23, 42, 0.07);
   background-repeat: no-repeat;
 
   border-radius: 16px;
-  animation: fadeIn 0.6s ease both;
 
   * {
     box-sizing: border-box;
   }
-}
 
-// ---------- Full screen mode ----------
-// The class "sdfFullScreen" is added to the web part
-// host element by DynamicFormWebPart.ts when the
-// "Run in full screen" property is on (view mode only).
-
-:global(.sdfFullScreen) .container {
-  max-width: none;
-  min-height: 100vh;
-  margin: 0;
-  border-radius: 0;
+  animation: fadeIn 0.6s ease both;
 }
 
 // ---------- Form ----------

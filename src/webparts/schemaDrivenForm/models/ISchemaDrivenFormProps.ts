@@ -1,14 +1,6 @@
 import { WebPartContext } from '@microsoft/sp-webpart-base';
 
-export interface ISchemaDrivenFormProps {
-  context: WebPartContext;
-  libraryTitle: string;
-  schemaFileServerRelativeUrl: string;
-  submissionLibraryId: string;
-}
-
 export interface IPeoplePickerConfig {
-  /** 1 = user, 2 = distribution list, 4 = security group, 8 = SharePoint group */
   principalTypes?: number[];
   allowMultiple?: boolean;
   personSelectionLimit?: number;
@@ -16,11 +8,8 @@ export interface IPeoplePickerConfig {
   resolveDelay?: number;
   placeholder?: string;
   required?: boolean;
-  /** Resolve the person to a SharePoint user ID when selected. Default: true. */
   ensureUser?: boolean;
-  /** Show each person's profile picture. Default: false. */
   showProfilePicture?: boolean;
-  /** Profile picture size in pixels. Default: 28. */
   profilePictureSize?: number;
 }
 
@@ -46,11 +35,8 @@ export interface IJsonSchema {
   minItems?: number;
   maxItems?: number;
   additionalProperties?: boolean | IJsonSchema;
-
-  // Custom rendering configuration
   'x-control'?: string;
   'x-peoplePicker'?: IPeoplePickerConfig;
-
   [keyword: string]: unknown;
 }
 
@@ -61,10 +47,24 @@ export interface ISchemaPropertyInfo {
   required: boolean;
   format?: string;
   description?: string;
-
-  // Custom control identification
   control?: string;
-
-  // People Picker configuration
   peoplePicker?: IPeoplePickerConfig;
+}
+
+export interface IFieldOverride {
+  name: string;
+  label?: string;
+  type?: string;
+  choices?: string;
+  requirement?: string;
+  required?: boolean;
+  hidden?: boolean;
+}
+
+export interface ISchemaDrivenFormProps {
+  context: WebPartContext;
+  libraryTitle: string;
+  schemaFileServerRelativeUrl: string;
+  submissionLibraryId: string;
+  fieldOverrides?: IFieldOverride[];
 }

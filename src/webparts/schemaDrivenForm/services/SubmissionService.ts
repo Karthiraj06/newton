@@ -1,9 +1,7 @@
-
 import { WebPartContext } from '@microsoft/sp-webpart-base';
 import {
   SPHttpClient,
-  ISPHttpClientOptions,
-  MSGraphClientV3
+  ISPHttpClientOptions
 } from '@microsoft/sp-http';
 
 export interface ISubmissionResult {
@@ -12,8 +10,6 @@ export interface ISubmissionResult {
   itemUrl?: string;
   attachmentsUploaded: number;
   failedAttachments: string[];
-  emailSent: boolean;
-  emailError?: string;
 }
 
 interface IListInfo {
@@ -57,10 +53,6 @@ export class SubmissionService {
   private readonly context: WebPartContext;
   private readonly userIdCache: { [key: string]: number } = {};
 
-  // Testing recipient only
-  private readonly testEmailRecipient =
-    'karthiraj@infinitiresearch.com';
-
   public constructor(context: WebPartContext) {
     this.context = context;
   }
@@ -89,221 +81,9 @@ export class SubmissionService {
     return value.replace(/'/g, "''");
   }
 
-  private escapeHtml(value: string): string {
-    return value
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;')
-      .replace(/'/g, '&#39;');
-  }
-
-  // ==================================================
-  // EMAIL HELPERS
-  // ==================================================
-
-  private formatEmailValue(value: unknown): string {
-    if (value === null || value === undefined) {
-      return '';
-    }
-
-    if (Array.isArray(value)) {
-      return value
-        .map(item => this.formatEmailValue(item))
-        .filter(item => item !== '')
-        .join(', ');
-    }
-
-    if (value instanceof Date) {
-      return value.toLocaleString();
-    }
-
-    if (typeof value === 'object') {
-      const obj = value as { [key: string]: unknown };
-
-      const displayName =
-        obj.displayName ||
-        obj.DisplayName ||
-        obj.name ||
-        obj.title ||
-        obj.text;
-
-      const email =
-        obj.email ||
-        obj.Email ||
-        obj.EMail ||
-        obj.secondaryText;
-
-      if (displayName && email) {
-        return `${String(displayName)} (${String(email)})`;
-      }
-
-      if (displayName) {
-        return String(displayName);
-      }
-
-      if (email) {
-        return String(email);
-      }
-
-      try {
-        return JSON.stringify(value);
-      } catch {
-        return '[Object value]';
-      }
-    }
-
-    return String(value);
-  }
-
-  private getEmailErrorMessage(error: unknown): string {
-    if (error instanceof Error) {
-      const graphError = error as Error & {
-        statusCode?: number;
-        code?: string;
-        body?: string;
-      };
-
-      return [
-        graphError.message,
-        graphError.statusCode
-          ? `Status: ${graphError.statusCode}`
-          : '',
-        graphError.code || '',
-        graphError.body || ''
-      ]
-        .filter(value => value !== '')
-        .join(' | ');
-    }
-
-    if (error && typeof error === 'object') {
-      try {
-        return JSON.stringify(error);
-      } catch {
-        return 'Unknown Microsoft Graph error';
-      }
-    }
-
-    return String(error);
-  }
-
   /**
-   * Sends submission details using Microsoft Graph.
+   * Converts a display name into a SharePoint internal field name.
    */
- 
-private async sendSubmissionEmail(
-  values: { [key: string]: unknown },
-  reference: string,
-  itemId: number,
-  itemUrl: string,
-  formTitle: string
-): Promise<void> {
-
-  console.log('Getting Microsoft Graph client...');
-
-  const client: MSGraphClientV3 =
-    await this.context.msGraphClientFactory.getClient('3');
-
-  console.log('Microsoft Graph client initialized.');
-
-  let rows = '';
-
-  Object.keys(values).forEach((key) => {
-    const formattedValue = this.formatEmailValue(values[key]);
-
-    rows += `
-      <tr>
-        <td style="padding:10px;border:1px solid #ddd;font-weight:bold;">
-          ${this.escapeHtml(key)}
-        </td>
-        <td style="padding:10px;border:1px solid #ddd;">
-          ${this.escapeHtml(formattedValue || '-')}
-        </td>
-      </tr>
-    `;
-  });
-
-  const submittedBy =
-    this.context.pageContext.user.displayName || '';
-
-  const emailBody = `
-    <div style="font-family:Arial,sans-serif;color:#323130;">
-      <h2>New Form Submission</h2>
-      <p>A new form submission has been received.</p>
-
-      <p><strong>Form:</strong> ${this.escapeHtml(formTitle)}</p>
-      <p><strong>Reference:</strong> ${this.escapeHtml(reference)}</p>
-      <p><strong>Item ID:</strong> ${itemId}</p>
-      <p><strong>Submitted By:</strong> ${this.escapeHtml(submittedBy)}</p>
-
-      <h3>Submitted Form Values</h3>
-
-      <table style="border-collapse:collapse;width:100%;">
-        <thead>
-          <tr>
-            <th style="padding:10px;border:1px solid #ddd;text-align:left;">Field</th>
-            <th style="padding:10px;border:1px solid #ddd;text-align:left;">Submitted Value</th>
-          </tr>
-        </thead>
-        <tbody>
-          ${rows}
-        </tbody>
-      </table>
-
-      <p style="margin-top:20px;">
-        <a href="${this.escapeHtml(itemUrl)}">View SharePoint Submission</a>
-      </p>
-    </div>
-  `;
-
-  console.log('Sending email to:', this.testEmailRecipient);
-
-  try {
-    const response = await client.api('/me/sendMail').post({
-      message: {
-        subject: `New Form Submission - ${reference}`,
-        body: {
-          contentType: 'HTML',
-          content: emailBody
-        },
-        toRecipients: [
-          {
-            emailAddress: {
-              address: this.testEmailRecipient
-            }
-          }
-        ]
-      },
-      saveToSentItems: true
-    });
-
-    console.log('Graph sendMail response:', response);
-    console.log('Email request accepted by Microsoft Graph.');
-
-  } catch (error: unknown) {
-    console.error('Microsoft Graph sendMail failed:', error);
-
-    const graphError = error as {
-      message?: string;
-      statusCode?: number;
-      code?: string;
-      body?: unknown;
-    };
-
-    console.error('Graph status code:', graphError?.statusCode);
-    console.error('Graph error code:', graphError?.code);
-    console.error('Graph error message:', graphError?.message);
-    console.error('Graph error body:', graphError?.body);
-
-    throw error;
-  }
-}
-
-
-  // ==================================================
-  // SHAREPOINT FIELD HELPERS
-  // ==================================================
-
   private getInternalName(fieldName: string): string {
     let name = fieldName
       .trim()
@@ -318,30 +98,34 @@ private async sendSubmissionEmail(
       name = `Field_${name}`;
     }
 
+    // Avoid excessively long internal names.
     return name.substring(0, 32);
   }
 
+  /**
+   * Finds an existing list column by internal name or display name.
+   */
   private findField(
     fields: ISharePointField[],
     fieldName: string
   ): ISharePointField | undefined {
-
     const lower = fieldName.trim().toLowerCase();
-    const internalLower =
-      this.getInternalName(fieldName).toLowerCase();
+    const internalLower = this.getInternalName(fieldName).toLowerCase();
 
     return (
-      fields.find(f => f.InternalName.toLowerCase() === lower) ||
-      fields.find(f => f.InternalName.toLowerCase() === internalLower) ||
-      fields.find(f => f.Title.toLowerCase() === lower)
+      fields.find((f) => f.InternalName.toLowerCase() === lower) ||
+      fields.find((f) => f.InternalName.toLowerCase() === internalLower) ||
+      fields.find((f) => f.Title.toLowerCase() === lower)
     );
   }
 
+  /**
+   * Determines the SharePoint field type for NEW columns from the value.
+   */
   private getFieldType(
     fieldName: string,
     value: unknown
   ): string {
-
     if (fieldName === 'SubmittedOn') {
       return 'DateTime';
     }
@@ -365,9 +149,9 @@ private async sendSubmissionEmail(
     return 'Text';
   }
 
-  // ==================================================
-  // VALUE HELPERS
-  // ==================================================
+  // --------------------------------------------------
+  // Value helpers
+  // --------------------------------------------------
 
   private isEmpty(value: unknown): boolean {
     return (
@@ -382,22 +166,24 @@ private async sendSubmissionEmail(
     return Array.isArray(value) ? value : [value];
   }
 
+  /**
+   * Gets display text from a string, number or object (choice, lookup, etc.).
+   */
   private toText(value: unknown): string {
     if (value === null || value === undefined) {
       return '';
     }
 
-    if (
-      typeof value === 'string' ||
-      typeof value === 'number' ||
-      typeof value === 'boolean'
-    ) {
+    if (typeof value === 'string') {
+      return value;
+    }
+
+    if (typeof value === 'number' || typeof value === 'boolean') {
       return String(value);
     }
 
     if (typeof value === 'object') {
       const obj = value as { [key: string]: unknown };
-
       const candidates = [
         'text', 'label', 'name', 'title',
         'value', 'key', 'displayName', 'lookupValue'
@@ -405,11 +191,9 @@ private async sendSubmissionEmail(
 
       for (const key of candidates) {
         const v = obj[key];
-
         if (typeof v === 'string' && v) {
           return v;
         }
-
         if (typeof v === 'number') {
           return String(v);
         }
@@ -422,40 +206,27 @@ private async sendSubmissionEmail(
   }
 
   private toNumericId(value: unknown): number | undefined {
-    if (
-      typeof value === 'number' &&
-      isFinite(value) &&
-      value > 0
-    ) {
+    if (typeof value === 'number' && isFinite(value) && value > 0) {
       return value;
     }
 
-    if (
-      typeof value === 'string' &&
-      /^\d+$/.test(value.trim())
-    ) {
+    if (typeof value === 'string' && /^\d+$/.test(value.trim())) {
       return parseInt(value.trim(), 10);
     }
 
     return undefined;
   }
 
-  // ==================================================
-  // FILE HELPERS
-  // ==================================================
+  // --------------------------------------------------
+  // File helpers
+  // --------------------------------------------------
 
-  private isFileEntry(
-    value: unknown
-  ): value is { name: string; file: File } {
-
+  private isFileEntry(value: unknown): value is { name: string; file: File } {
     if (!value || typeof value !== 'object') {
       return false;
     }
 
-    const o = value as {
-      name?: unknown;
-      file?: unknown;
-    };
+    const o = value as { name?: unknown; file?: unknown };
 
     return (
       typeof o.name === 'string' &&
@@ -464,33 +235,26 @@ private async sendSubmissionEmail(
     );
   }
 
+  /**
+   * Separates uploaded files from the other values.
+   * File fields are replaced by their file names, so no column ever
+   * receives a File object (which cannot be turned into text).
+   */
   private extractFiles(
     values: { [key: string]: unknown }
-  ): {
-    clean: { [key: string]: unknown };
-    files: IPendingFile[];
-  } {
-
+  ): { clean: { [key: string]: unknown }; files: IPendingFile[] } {
     const clean: { [key: string]: unknown } = {};
     const files: IPendingFile[] = [];
 
-    Object.keys(values).forEach(key => {
+    Object.keys(values).forEach((key) => {
       const v = values[key];
 
-      if (
-        Array.isArray(v) &&
-        v.length > 0 &&
-        v.some(x => this.isFileEntry(x))
-      ) {
+      if (Array.isArray(v) && v.length > 0 && v.some((x) => this.isFileEntry(x))) {
         const names: string[] = [];
 
-        v.forEach(x => {
+        v.forEach((x) => {
           if (this.isFileEntry(x)) {
-            files.push({
-              name: x.name,
-              file: x.file
-            });
-
+            files.push({ name: x.name, file: x.file });
             names.push(x.name);
           }
         });
@@ -504,22 +268,13 @@ private async sendSubmissionEmail(
     return { clean, files };
   }
 
-  private uniqueName(
-    name: string,
-    used: { [name: string]: boolean }
-  ): string {
-
+  /** SharePoint rejects two attachments with the same name on one item. */
+  private uniqueName(name: string, used: { [name: string]: boolean }): string {
     let candidate = name;
     let n = 2;
-
     const dot = name.lastIndexOf('.');
-    const stem = dot > 0
-      ? name.substring(0, dot)
-      : name;
-
-    const ext = dot > 0
-      ? name.substring(dot)
-      : '';
+    const stem = dot > 0 ? name.substring(0, dot) : name;
+    const ext = dot > 0 ? name.substring(dot) : '';
 
     while (used[candidate.toLowerCase()]) {
       candidate = `${stem}_${n}${ext}`;
@@ -537,10 +292,7 @@ private async sendSubmissionEmail(
     name: string,
     file: File
   ): Promise<void> {
-
-    const safeName =
-      encodeURIComponent(this.escapeOData(name));
-
+    const safeName = encodeURIComponent(this.escapeOData(name));
     const buffer = await file.arrayBuffer();
 
     const response = await this.context.spHttpClient.post(
@@ -548,40 +300,33 @@ private async sendSubmissionEmail(
       `/items(${itemId})/AttachmentFiles/add(FileName='${safeName}')`,
       SPHttpClient.configurations.v1,
       {
-        headers: {
-          Accept: 'application/json;odata=nometadata'
-        },
+        headers: { Accept: 'application/json;odata=nometadata' },
         body: buffer
       }
     );
 
     if (!response.ok) {
-      throw new Error(
-        `${response.status}: ${await response.text()}`
-      );
+      throw new Error(`${response.status}: ${await response.text()}`);
     }
   }
 
-  // ==================================================
-  // PEOPLE PICKER
-  // ==================================================
+  // --------------------------------------------------
+  // People (User / UserMulti)
+  // --------------------------------------------------
 
-  private async ensureUserId(
-    loginOrEmail: string
-  ): Promise<number | undefined> {
-
+  /**
+   * Resolves a user login name or email to a SharePoint user ID.
+   */
+  private async ensureUserId(loginOrEmail: string): Promise<number | undefined> {
     let logonName = loginOrEmail.trim();
 
     if (!logonName) {
       return undefined;
     }
 
-    if (
-      logonName.indexOf('@') > -1 &&
-      logonName.indexOf('|') === -1
-    ) {
-      logonName =
-        `i:0#.f|membership|${logonName}`;
+    // Plain email address -> claims login name.
+    if (logonName.indexOf('@') > -1 && logonName.indexOf('|') === -1) {
+      logonName = `i:0#.f|membership|${logonName}`;
     }
 
     const cacheKey = logonName.toLowerCase();
@@ -607,13 +352,10 @@ private async sendSubmissionEmail(
         `Could not resolve user "${loginOrEmail}" (${response.status}): ` +
         await response.text()
       );
-
       return undefined;
     }
 
-    const user = await response.json() as {
-      Id?: number;
-    };
+    const user = await response.json() as { Id?: number };
 
     if (user.Id) {
       this.userIdCache[cacheKey] = user.Id;
@@ -622,10 +364,10 @@ private async sendSubmissionEmail(
     return user.Id;
   }
 
-  private async resolveUserIds(
-    value: unknown
-  ): Promise<number[]> {
-
+  /**
+   * Converts people picker values (strings, objects, arrays) to user IDs.
+   */
+  private async resolveUserIds(value: unknown): Promise<number[]> {
     const ids: number[] = [];
 
     for (const item of this.toArray(value)) {
@@ -634,7 +376,6 @@ private async sendSubmissionEmail(
       }
 
       const numeric = this.toNumericId(item);
-
       if (numeric) {
         ids.push(numeric);
         continue;
@@ -644,16 +385,10 @@ private async sendSubmissionEmail(
 
       if (typeof item === 'string') {
         candidates.push(item);
-      } else if (
-        typeof item === 'object' &&
-        item !== null
-      ) {
-        const obj = item as {
-          [key: string]: unknown;
-        };
+      } else if (typeof item === 'object' && item !== null) {
+        const obj = item as { [key: string]: unknown };
 
-        const objId =
-          this.toNumericId(obj.id) ||
+        const objId = this.toNumericId(obj.id) ||
           this.toNumericId(obj.Id) ||
           this.toNumericId(obj.ID);
 
@@ -663,15 +398,9 @@ private async sendSubmissionEmail(
         }
 
         [
-          obj.loginName,
-          obj.LoginName,
-          obj.key,
-          obj.email,
-          obj.Email,
-          obj.EMail,
-          obj.secondaryText,
-          obj.upn
-        ].forEach(c => {
+          obj.loginName, obj.LoginName, obj.id, obj.key,
+          obj.email, obj.Email, obj.EMail, obj.secondaryText, obj.upn
+        ].forEach((c) => {
           if (typeof c === 'string' && c) {
             candidates.push(c);
           }
@@ -680,7 +409,6 @@ private async sendSubmissionEmail(
 
       for (const candidate of candidates) {
         const id = await this.ensureUserId(candidate);
-
         if (id) {
           ids.push(id);
           break;
@@ -691,24 +419,20 @@ private async sendSubmissionEmail(
     return ids;
   }
 
-  // ==================================================
-  // LOOKUP HELPERS
-  // ==================================================
+  // --------------------------------------------------
+  // Lookup / LookupMulti
+  // --------------------------------------------------
 
   private async findLookupItemId(
     field: ISharePointField,
     text: string
   ): Promise<number | undefined> {
-
     if (!field.LookupList) {
       return undefined;
     }
 
-    const listGuid =
-      field.LookupList.replace(/[{}]/g, '');
-
-    const lookupField =
-      field.LookupField || 'Title';
+    const listGuid = field.LookupList.replace(/[{}]/g, '');
+    const lookupField = field.LookupField || 'Title';
 
     const url =
       `${this.webUrl}/_api/web/lists(guid'${listGuid}')/items` +
@@ -717,33 +441,25 @@ private async sendSubmissionEmail(
     const response = await this.context.spHttpClient.get(
       url,
       SPHttpClient.configurations.v1,
-      {
-        headers: this.getHeaders()
-      }
+      { headers: this.getHeaders() }
     );
 
     if (!response.ok) {
       console.warn(
         `Could not resolve lookup value "${text}" (${response.status}).`
       );
-
       return undefined;
     }
 
-    const data = await response.json() as {
-      value?: Array<{ Id: number }>;
-    };
+    const data = await response.json() as { value?: Array<{ Id: number }> };
 
-    return data.value && data.value.length > 0
-      ? data.value[0].Id
-      : undefined;
+    return data.value && data.value.length > 0 ? data.value[0].Id : undefined;
   }
 
   private async resolveLookupIds(
     field: ISharePointField,
     value: unknown
   ): Promise<number[]> {
-
     const ids: number[] = [];
 
     for (const item of this.toArray(value)) {
@@ -753,17 +469,9 @@ private async sendSubmissionEmail(
 
       let id = this.toNumericId(item);
 
-      if (
-        !id &&
-        typeof item === 'object' &&
-        item !== null
-      ) {
-        const obj = item as {
-          [key: string]: unknown;
-        };
-
-        id =
-          this.toNumericId(obj.id) ||
+      if (!id && typeof item === 'object' && item !== null) {
+        const obj = item as { [key: string]: unknown };
+        id = this.toNumericId(obj.id) ||
           this.toNumericId(obj.Id) ||
           this.toNumericId(obj.ID) ||
           this.toNumericId(obj.key) ||
@@ -773,7 +481,6 @@ private async sendSubmissionEmail(
 
       if (!id) {
         const text = this.toText(item);
-
         if (text) {
           id = await this.findLookupItemId(field, text);
         }
@@ -787,17 +494,14 @@ private async sendSubmissionEmail(
     return ids;
   }
 
-  
-
-  // ==================================================
-  // CONVERT FORM VALUE TO SHAREPOINT VALUE
-  // ==================================================
+  // --------------------------------------------------
+  // Convert a form value to the right SharePoint value for an EXISTING column
+  // --------------------------------------------------
 
   private async buildFieldValue(
     field: ISharePointField,
     value: unknown
   ): Promise<IFieldValue | undefined> {
-
     if (this.isEmpty(value)) {
       return undefined;
     }
@@ -815,18 +519,13 @@ private async sendSubmissionEmail(
 
         return {
           name: `${name}Id`,
-          value: field.TypeAsString === 'UserMulti'
-            ? ids
-            : ids[0]
+          value: field.TypeAsString === 'UserMulti' ? ids : ids[0]
         };
       }
 
       case 'Lookup':
       case 'LookupMulti': {
-        const ids = await this.resolveLookupIds(
-          field,
-          value
-        );
+        const ids = await this.resolveLookupIds(field, value);
 
         if (ids.length === 0) {
           return undefined;
@@ -834,39 +533,27 @@ private async sendSubmissionEmail(
 
         return {
           name: `${name}Id`,
-          value: field.TypeAsString === 'LookupMulti'
-            ? ids
-            : ids[0]
+          value: field.TypeAsString === 'LookupMulti' ? ids : ids[0]
         };
       }
 
       case 'MultiChoice': {
         const choices = this.toArray(value)
-          .map(v => this.toText(v))
-          .filter(v => v !== '');
+          .map((v) => this.toText(v))
+          .filter((v) => v !== '');
 
-        return choices.length > 0
-          ? { name, value: choices }
-          : undefined;
+        return choices.length > 0 ? { name, value: choices } : undefined;
       }
 
       case 'Choice':
-        return {
-          name,
-          value: this.toText(this.toArray(value)[0])
-        };
+        return { name, value: this.toText(this.toArray(value)[0]) };
 
       case 'DateTime': {
-        const date = value instanceof Date
-          ? value
-          : new Date(String(value));
+        const date = value instanceof Date ? value : new Date(String(value));
 
         return isNaN(date.getTime())
           ? undefined
-          : {
-              name,
-              value: date.toISOString()
-            };
+          : { name, value: date.toISOString() };
       }
 
       case 'Boolean': {
@@ -875,87 +562,67 @@ private async sendSubmissionEmail(
         }
 
         const text = String(value).toLowerCase();
-
-        return {
-          name,
-          value:
-            text === 'true' ||
-            text === 'yes' ||
-            text === '1'
-        };
+        return { name, value: text === 'true' || text === 'yes' || text === '1' };
       }
 
       case 'Number':
       case 'Currency':
       case 'Integer': {
         const num = Number(value);
-
-        return isFinite(num)
-          ? { name, value: num }
-          : undefined;
+        return isFinite(num) ? { name, value: num } : undefined;
       }
 
       case 'URL': {
         if (typeof value === 'string') {
-          return {
-            name,
-            value: {
-              Url: value,
-              Description: value
-            }
-          };
+          return { name, value: { Url: value, Description: value } };
         }
 
-        const obj = value as {
-          [key: string]: unknown;
-        };
-
-        const url = this.toText(
-          obj.Url || obj.url || obj.href || ''
-        );
+        const obj = value as { [key: string]: unknown };
+        const url = this.toText(obj.Url || obj.url || obj.href || '');
 
         return url
           ? {
               name,
               value: {
                 Url: url,
-                Description: this.toText(
-                  obj.Description ||
-                  obj.description ||
-                  url
-                )
+                Description: this.toText(obj.Description || obj.description || url)
               }
             }
           : undefined;
       }
 
       case 'Note':
+        return {
+          name,
+          value: typeof value === 'object' ? JSON.stringify(value) : String(value)
+        };
+
       case 'Text':
         return {
           name,
-          value: typeof value === 'object'
-            ? JSON.stringify(value)
-            : String(value)
+          value:
+            typeof value === 'object'
+              ? JSON.stringify(value)
+              : String(value)
         };
 
       default:
+        // Other types (Computed, Taxonomy, etc.) - best effort.
         return {
           name,
-          value: typeof value === 'object'
-            ? JSON.stringify(value)
-            : value
+          value: typeof value === 'object' ? JSON.stringify(value) : value
         };
     }
   }
 
-  // ==================================================
-  // SHAREPOINT API
-  // ==================================================
+  // --------------------------------------------------
+  // SharePoint API calls
+  // --------------------------------------------------
 
-  private async getListInfo(
-    listId: string
-  ): Promise<IListInfo> {
-
+  /**
+   * Gets SharePoint list information.
+   */
+  private async getListInfo(listId: string): Promise<IListInfo> {
     const url =
       `${this.webUrl}/_api/web/lists(guid'${this.escapeOData(listId)}')` +
       '?$select=Title,EnableAttachments,RootFolder/ServerRelativeUrl' +
@@ -964,9 +631,7 @@ private async sendSubmissionEmail(
     const response = await this.context.spHttpClient.get(
       url,
       SPHttpClient.configurations.v1,
-      {
-        headers: this.getHeaders()
-      }
+      { headers: this.getHeaders() }
     );
 
     if (!response.ok) {
@@ -979,10 +644,12 @@ private async sendSubmissionEmail(
     return response.json() as Promise<IListInfo>;
   }
 
+  /**
+   * Gets all columns from the selected SharePoint list.
+   */
   private async getListFields(
     listId: string
   ): Promise<ISharePointField[]> {
-
     const url =
       `${this.webUrl}/_api/web/lists(guid'${this.escapeOData(listId)}')/fields` +
       '?$select=Title,InternalName,TypeAsString,ReadOnlyField,Hidden,' +
@@ -991,9 +658,7 @@ private async sendSubmissionEmail(
     const response = await this.context.spHttpClient.get(
       url,
       SPHttpClient.configurations.v1,
-      {
-        headers: this.getHeaders()
-      }
+      { headers: this.getHeaders() }
     );
 
     if (!response.ok) {
@@ -1010,13 +675,15 @@ private async sendSubmissionEmail(
     return data.value || [];
   }
 
+  /**
+   * Creates a new SharePoint list column.
+   */
   private async createColumn(
     listId: string,
     displayName: string,
     internalName: string,
     fieldType: string
   ): Promise<void> {
-
     const schemaXml =
       `<Field Type="${fieldType}" ` +
       `DisplayName="${this.escapeXml(displayName)}" ` +
@@ -1050,17 +717,18 @@ private async sendSubmissionEmail(
       const errorText = await response.text();
 
       throw new Error(
-        `Could not create the "${displayName}" column ` +
-        `(${response.status}): ${errorText}`
+        `Could not create the "${displayName}" column (${response.status}): ${errorText}`
       );
     }
   }
 
+  /**
+   * Creates ONLY the missing columns. Existing columns are left untouched.
+   */
   private async ensureColumns(
     listId: string,
     values: { [key: string]: unknown }
   ): Promise<ISharePointField[]> {
-
     let fields = await this.getListFields(listId);
 
     for (const fieldName of Object.keys(values)) {
@@ -1068,10 +736,12 @@ private async sendSubmissionEmail(
         continue;
       }
 
+      // Column already exists -> only its value will be saved later.
       if (this.findField(fields, fieldName)) {
         continue;
       }
 
+      // Nothing to store, so do not create an empty column.
       if (this.isEmpty(values[fieldName])) {
         continue;
       }
@@ -1080,10 +750,7 @@ private async sendSubmissionEmail(
         listId,
         fieldName,
         this.getInternalName(fieldName),
-        this.getFieldType(
-          fieldName,
-          values[fieldName]
-        )
+        this.getFieldType(fieldName, values[fieldName])
       );
 
       fields = await this.getListFields(listId);
@@ -1092,10 +759,10 @@ private async sendSubmissionEmail(
     return fields;
   }
 
-  // ==================================================
-  // SAVE SUBMISSION
-  // ==================================================
-
+  /**
+   * Saves the submitted form values into a SharePoint list item,
+   * then uploads any chosen files as attachments of that item.
+   */
   public async save(
     listId: string,
     _schemaFileServerRelativeUrl: string,
@@ -1103,7 +770,6 @@ private async sendSubmissionEmail(
     values: { [key: string]: unknown },
     status: string = 'submitted'
   ): Promise<ISubmissionResult> {
-
     if (!listId) {
       throw new Error('Please select a SharePoint List.');
     }
@@ -1119,24 +785,21 @@ private async sendSubmissionEmail(
       .toUpperCase();
 
     const reference =
-      `${status.toLowerCase() === 'draft' ? 'DRAFT' : 'SUB'}-${stamp}-${random}`;
+      `${status === 'draft' ? 'DRAFT' : 'SUB'}-${stamp}-${random}`;
 
-    // Extract files.
+    // Split the chosen files from the other answers.
     const extracted = this.extractFiles(values);
 
-    // Submission metadata.
-    const submissionValues: {
-      [key: string]: unknown;
-    } = {
+    // Add submission metadata.
+    const submissionValues: { [key: string]: unknown } = {
       ...extracted.clean,
       SubmissionReference: reference,
       SubmissionStatus: status,
       SubmittedOn: new Date().toISOString(),
-      SubmittedBy:
-        this.context.pageContext.user.displayName || ''
+      SubmittedBy: this.context.pageContext.user.displayName || ''
     };
 
-    // Create missing columns.
+    // Create only the missing SharePoint columns.
     const fields = await this.ensureColumns(
       listId,
       submissionValues
@@ -1144,20 +807,16 @@ private async sendSubmissionEmail(
 
     const listInfo = await this.getListInfo(listId);
 
-    const itemPayload: {
-      [key: string]: unknown;
-    } = {};
+    const itemPayload: { [key: string]: unknown } = {};
 
-    // Convert form values.
+    // Map form values to the matching SharePoint columns,
+    // converting each value to the column's own type.
     for (const fieldName of Object.keys(submissionValues)) {
       if (fieldName === '__metadata') {
         continue;
       }
 
-      const matchingField = this.findField(
-        fields,
-        fieldName
-      );
+      const matchingField = this.findField(fields, fieldName);
 
       if (
         !matchingField ||
@@ -1184,15 +843,11 @@ private async sendSubmissionEmail(
       }
     }
 
-    // Default Title.
+    // Populate the default Title column if the form does not provide it.
     if (
-      !Object.prototype.hasOwnProperty.call(
-        itemPayload,
-        'Title'
-      )
+      !Object.prototype.hasOwnProperty.call(itemPayload, 'Title')
     ) {
-      itemPayload.Title =
-        formTitle || 'Form Submission';
+      itemPayload.Title = formTitle || 'Form Submission';
     }
 
     const itemEndpoint =
@@ -1215,14 +870,11 @@ private async sendSubmissionEmail(
     if (!response.ok) {
       const errorText = await response.text();
 
-      console.error(
-        'SharePoint list item creation failed:',
-        {
-          status: response.status,
-          payload: itemPayload,
-          error: errorText
-        }
-      );
+      console.error('SharePoint list item creation failed:', {
+        status: response.status,
+        payload: itemPayload,
+        error: errorText
+      });
 
       throw new Error(
         `Could not save the SharePoint List Item ` +
@@ -1233,9 +885,7 @@ private async sendSubmissionEmail(
     const savedItem =
       await response.json() as IListItemCreateResponse;
 
-    const itemId =
-      (savedItem.d && savedItem.d.Id) ||
-      savedItem.Id;
+    const itemId = (savedItem.d && savedItem.d.Id) || savedItem.Id;
 
     if (!itemId) {
       throw new Error(
@@ -1243,115 +893,47 @@ private async sendSubmissionEmail(
       );
     }
 
-    // ==================================================
-    // UPLOAD ATTACHMENTS
-    // ==================================================
+    // --------------------------------------------------
+    // Attachments (the item is already saved, so a failed
+    // upload is reported but never throws)
+    // --------------------------------------------------
 
     let attachmentsUploaded = 0;
     const failedAttachments: string[] = [];
 
     if (extracted.files.length > 0) {
       if (listInfo.EnableAttachments !== true) {
-        extracted.files.forEach(f => {
-          failedAttachments.push(f.name);
-        });
+        extracted.files.forEach((f) => failedAttachments.push(f.name));
       } else {
-        const used: {
-          [name: string]: boolean;
-        } = {};
+        const used: { [name: string]: boolean } = {};
 
         for (const pending of extracted.files) {
-          const name = this.uniqueName(
-            pending.name,
-            used
-          );
+          const name = this.uniqueName(pending.name, used);
 
           try {
-            await this.uploadAttachment(
-              listId,
-              itemId,
-              name,
-              pending.file
-            );
-
+            await this.uploadAttachment(listId, itemId, name, pending.file);
             attachmentsUploaded++;
           } catch (error) {
-            console.warn(
-              `Could not attach "${name}":`,
-              error
-            );
-
+            console.warn(`Could not attach "${name}":`, error);
             failedAttachments.push(pending.name);
           }
         }
       }
     }
 
-    // ==================================================
-    // SHAREPOINT ITEM URL
-    // ==================================================
-
     const listServerRelativeUrl =
-      listInfo.RootFolder &&
-      listInfo.RootFolder.ServerRelativeUrl;
+      listInfo.RootFolder && listInfo.RootFolder.ServerRelativeUrl;
 
     const finalItemUrl = listServerRelativeUrl
       ? `${window.location.origin}${listServerRelativeUrl}/DispForm.aspx?ID=${itemId}`
       : `${this.webUrl}/Lists/${encodeURIComponent(listInfo.Title)}/DispForm.aspx?ID=${itemId}`;
-
-    // ==================================================
-    // SEND EMAIL
-    // ==================================================
-
-    let emailSent = false;
-    let emailError = '';
-
-    if (status.toLowerCase() !== 'draft') {
-      try {
-        console.log(
-          'Starting submission email process...'
-        );
-
-        await this.sendSubmissionEmail(
-          submissionValues,
-          reference,
-          itemId,
-          finalItemUrl,
-          formTitle
-        );
-
-        emailSent = true;
-
-        console.log(
-          `Submission email sent to ${this.testEmailRecipient}`
-        );
-      } catch (error) {
-        emailError = this.getEmailErrorMessage(error);
-
-        console.error(
-          'Submission saved, but email sending failed:',
-          error
-        );
-
-        console.error(
-          'Microsoft Graph error details:',
-          emailError
-        );
-      }
-    }
-
-    // ==================================================
-    // RETURN RESULT
-    // ==================================================
 
     return {
       reference,
       itemId,
       itemUrl: finalItemUrl,
       attachmentsUploaded,
-      failedAttachments,
-      emailSent,
-      emailError: emailError || undefined
+      failedAttachments
     };
   }
 }

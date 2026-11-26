@@ -1,38 +1,64 @@
+
 import { WebPartContext } from '@microsoft/sp-webpart-base';
 import { SPHttpClient } from '@microsoft/sp-http';
 import { IJsonSchema } from '../models/ISchemaDrivenFormProps';
 
 export class SharePointSchemaReader {
-  private context: WebPartContext;
+  public constructor(
+    private readonly context: WebPartContext
+  ) {}
 
-  public constructor(context: WebPartContext) {
-    this.context = context;
-  }
+  public async read(
+    serverRelativeUrl: string
+  ): Promise<IJsonSchema> {
 
-  /** Reads a JSON file from SharePoint by its server-relative URL. */
-  public async read(serverRelativeUrl: string): Promise<IJsonSchema> {
+    if (!serverRelativeUrl || !serverRelativeUrl.trim()) {
+      throw new Error('Schema file URL is empty.');
+    }
+
+    if (!serverRelativeUrl.startsWith('/')) {
+      throw new Error('Schema URL must be server-relative.');
+    }
+
     const webUrl = this.context.pageContext.web.absoluteUrl;
-    const path = encodeURIComponent(serverRelativeUrl.replace(/'/g, "''"));
+
+    // Escape apostrophes for the SharePoint OData string literal.
+    const escapedPath = serverRelativeUrl.replace(/'/g, "''");
+
+    // Encode URL characters while preserving the OData path structure.
+    const encodedPath = encodeURI(escapedPath)
+      .replace(/#/g, '%23')
+      .replace(/\?/g, '%3F');
+
+    const requestUrl =
+      `${webUrl}/_api/web/GetFileByServerRelativePath` +
+      `(decodedurl='${encodedPath}')/$value`;
 
     const response = await this.context.spHttpClient.get(
-      `${webUrl}/_api/web/GetFileByServerRelativePath(decodedurl='${path}')/$value`,
-      SPHttpClient.configurations.v1
+      requestUrl,
+      SPHttpClient.configurations.v1,
+      {
+        headers: {
+          Accept: 'application/json'
+        }
+      }
     );
 
     if (!response.ok) {
       throw new Error(
-        `Could not read the schema file (${response.status}): ${await response.text()}`
+        `Schema request failed (${response.status}): ${await response.text()}`
       );
     }
 
-    // Remove a UTF-8 byte order mark if the file has one.
     const text = (await response.text()).replace(/^\uFEFF/, '');
 
     try {
       return JSON.parse(text) as IJsonSchema;
     } catch (error) {
       throw new Error(
-        `The schema file is not valid JSON: ${error instanceof Error ? error.message : String(error)}`
+        `Invalid JSON schema: ${
+          error instanceof Error ? error.message : String(error)
+        }`
       );
     }
   }
